@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -15,6 +16,7 @@ from homeassistant.const import SIGNAL_STRENGTH_DECIBELS, UnitOfTemperature, Uni
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.util import slugify
+import homeassistant.util.dt as dt_util
 
 from .const import (
     DOMAIN,
@@ -397,6 +399,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                     category=EntityCategory.DIAGNOSTIC,
                     enabled_default=False,
                 ),
+            ]
+        )
+
+        # Extra fields from the grill payload (jobs, config, details, errors, cook)
+        entities.extend(
+            [
+                TraegerExtraSensor(coordinator, client, grill_id, "Firmware Update Status", "ota_job_status"),
+                TraegerExtraSensor(coordinator, client, grill_id, "Config Version", "config_version"),
+                TraegerExtraSensor(coordinator, client, grill_id, "Last Connected", "last_connected"),
+                TraegerExtraSensor(coordinator, client, grill_id, "Active Error", "active_error"),
+                TraegerExtraSensor(coordinator, client, grill_id, "Current Cook", "cook_id"),
             ]
         )
 
@@ -783,3 +796,155 @@ def seconds_to_compact(seconds: float | None) -> str | None:
     if hours:
         return f"{hours}:{minutes:02d}:{secs:02d}"
     return f"{minutes}:{secs:02d}"
+
+
+def _ts_to_datetime(value: Any) -> datetime | None:
+    """Convert an epoch (s or ms) or ISO-8601 value to an aware UTC datetime."""
+    if value in (None, "", 0, "0"):
+        return None
+    if isinstance(value, (int, float)) or (isinstance(value, str) and value.strip().lstrip("-").isdigit()):
+        num = float(value)
+        if num <= 0:
+            return None
+        if num > 1e11:  # milliseconds
+            num = num / 1000
+        try:
+            return datetime.fromtimestamp(num, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str):
+        parsed = dt_util.parse_datetime(value)
+        if parsed is not None and parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    return None
+
+
+class TraegerExtraSensor(TraegerBaseEntity, SensorEntity):
+    """Payload fields the base sensors do not cover.
+
+    - ota_job_status: latest entry in the top-level ``jobs`` list (Traeger OTA jobs)
+    - config_version: ``settings.config_version`` (Traeger versions config separately from firmware)
+    - last_connected: ``details.lastConnectedOn`` (last cloud connection)
+    - active_error: ``status.errors`` (current fault, as reported by the grill)
+    - cook_id: ``status.cook_id`` plus cook timer start/end/complete
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: TraegerCoordinator, client: Any, grill_id: str, name: str, key: str) -> None:
+        super().__init__(client, grill_id, name, coordinator=coordinator)
+        self._key = key
+        self._attr_unique_id = f"{grill_id}_{key}"
+        self.entity_id = f"sensor.{slugify(grill_id)}_{slugify(name)}"
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        if key == "last_connected":
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        icons = {
+            "ota_job_status": "mdi:update",
+            "config_version": "mdi:file-cog",
+            "last_connected": "mdi:cloud-clock",
+            "active_error": "mdi:alert-circle-outline",
+            "cook_id": "mdi:grill",
+        }
+        self._attr_icon = icons.get(key)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self.coordinator:
+            self.async_on_remove(self.coordinator.async_add_listener(self.async_write_ha_state))
+
+    @property
+    def grill_state(self) -> dict:
+        return (self.coordinator.data or {}).get(self.grill_id, {}) if self.coordinator else {}
+
+    @property
+    def available(self) -> bool:
+        state = self.grill_state
+        if not state:
+            return False
+        # These describe the grill's cloud record, so they stay useful while it sleeps,
+        # except live-cook fields which only mean something when it is connected.
+        if self._key in ("active_error", "cook_id"):
+            return bool((state.get("status") or {}).get("connected", False))
+        return True
+
+    def _latest_job(self) -> dict | None:
+        jobs = self.grill_state.get("jobs") or []
+        if not isinstance(jobs, list) or not jobs:
+            return None
+
+        def _job_ts(job: dict) -> float:
+            try:
+                return float((job.get("currentStatus") or {}).get("timestamp") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        return max((j for j in jobs if isinstance(j, dict)), key=_job_ts, default=None)
+
+    @property
+    def native_value(self):
+        state = self.grill_state
+        status = state.get("status") or {}
+        if self._key == "ota_job_status":
+            job = self._latest_job()
+            if job is None:
+                return "none"
+            return str((job.get("currentStatus") or {}).get("status") or "unknown").lower()
+        if self._key == "config_version":
+            value = (state.get("settings") or {}).get("config_version")
+            return str(value) if value not in (None, "") else None
+        if self._key == "last_connected":
+            return _ts_to_datetime((state.get("details") or {}).get("lastConnectedOn"))
+        if self._key == "active_error":
+            errors = status.get("errors")
+            if errors in (None, "", [], {}):
+                return "none"
+            if isinstance(errors, (list, tuple)):
+                return ", ".join(str(e) for e in errors)
+            if isinstance(errors, dict):
+                active = [str(k) for k, v in errors.items() if v]
+                return ", ".join(active) if active else "none"
+            return "none" if str(errors) == "0" else str(errors)
+        if self._key == "cook_id":
+            cook_id = status.get("cook_id")
+            return cook_id or "none"
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        state = self.grill_state
+        status = state.get("status") or {}
+        if self._key == "ota_job_status":
+            jobs = state.get("jobs") or []
+            job = self._latest_job()
+            if job is None:
+                return {"job_count": len(jobs) if isinstance(jobs, list) else 0}
+            current = job.get("currentStatus") or {}
+            ts = _ts_to_datetime(current.get("timestamp"))
+            return {
+                "job_id": job.get("jobId"),
+                "updated": ts.isoformat() if ts else None,
+                "in_progress": job.get("isInProgress"),
+                "finished": job.get("isFinished"),
+                "job_count": len(jobs),
+            }
+        if self._key == "config_version":
+            settings = state.get("settings") or {}
+            return {
+                "firmware": settings.get("fw_version"),
+                "firmware_build": settings.get("fw_build_num"),
+                "device_type_id": settings.get("device_type_id"),
+            }
+        if self._key == "active_error":
+            return {"raw": status.get("errors")}
+        if self._key == "cook_id":
+            attrs: dict[str, Any] = {}
+            for field in ("cook_timer_start", "cook_timer_end"):
+                ts = _ts_to_datetime(status.get(field))
+                attrs[field] = ts.isoformat() if ts else None
+            attrs["cook_timer_complete"] = bool(status.get("cook_timer_complete"))
+            attrs["current_cycle"] = status.get("current_cycle")
+            attrs["current_step"] = status.get("current_step")
+            return attrs
+        return {}
