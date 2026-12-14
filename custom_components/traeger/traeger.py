@@ -249,6 +249,9 @@ class traeger:
     async def set_timer_sec(self, thingName, time_s):
         await self.send_command(thingName, f"12,{time_s}")
 
+    async def clear_timer(self, thingName):
+        await self.send_command(thingName, "13")
+
     async def set_custom_cook(self, thingName, slot_num):
         _LOGGER.debug(f"Setting custom cook cycle for {thingName}: slot {slot_num}")
         await self.send_command(thingName, f"15,{slot_num}")
