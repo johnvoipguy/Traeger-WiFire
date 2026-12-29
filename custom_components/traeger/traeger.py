@@ -7,7 +7,6 @@ import datetime
 from datetime import timedelta
 import json
 import logging
-import ssl
 import time
 from typing import Any
 import urllib.parse
@@ -19,6 +18,7 @@ import async_timeout
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.util.ssl import get_default_context
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,15 +40,18 @@ class traeger:
         self.access_token = None
         self.token = None
         self.token_expires = 0
+        self._refresh_token: str | None = None
         self.mqtt_url = None
         self.mqtt_url_expires = time.time()
         self.grill_callbacks = {}
         self._mqtt_connected = False
         self._last_callback_time = {}
         self._initial_setup = True
-        self._last_syncmain_time = 0
         self.task = None
         self.message_task = None
+        self._watchdog_task = None
+        self._startup_complete = False
+        self._stopping = False
         self.coordinator = None  # type: Optional[object]
         self._coordinator: Any | None = None
         self._poke_last: dict[str, float] = {}
@@ -59,8 +62,13 @@ class traeger:
     def token_remaining(self):
         return self.token_expires - time.time()
 
-    async def api_wrapper(self, method: str, url: str, data: dict = {}, headers: dict = {}):
-        _LOGGER.debug(f"API call: method={method}, url={url}, data={data}, headers={headers}")
+    async def api_wrapper(
+        self, method: str, url: str, data: dict | None = None, headers: dict | None = None
+    ):
+        data = data if data is not None else {}
+        headers = headers if headers is not None else {}
+        # Never log request bodies or headers: they carry the password and bearer tokens.
+        _LOGGER.debug("API call: method=%s, url=%s", method, url.split("?", 1)[0])
         response_text = None
         try:
             async with async_timeout.timeout(TIMEOUT):
@@ -94,12 +102,18 @@ class traeger:
             _LOGGER.error(f"Client error fetching data from {url}: {e}")
             raise
 
-    async def do_cognito(self):
-        t = datetime.datetime.utcnow()
+    async def do_cognito(self, use_refresh_token: bool = False):
+        t = datetime.datetime.now(datetime.UTC)
         amzdate = t.strftime("%Y%m%dT%H%M%SZ")
+        if use_refresh_token and self._refresh_token:
+            auth_flow = "REFRESH_TOKEN_AUTH"
+            auth_params = {"REFRESH_TOKEN": self._refresh_token}
+        else:
+            auth_flow = "USER_PASSWORD_AUTH"
+            auth_params = {"USERNAME": self.username, "PASSWORD": self.password}
         payload = {
-            "AuthParameters": {"USERNAME": self.username, "PASSWORD": self.password},
-            "AuthFlow": "USER_PASSWORD_AUTH",
+            "AuthParameters": auth_params,
+            "AuthFlow": auth_flow,
             "ClientId": CLIENT_ID,
         }
         headers = {
@@ -107,7 +121,7 @@ class traeger:
             "X-Amz-Date": amzdate,
             "X-Amz-Target": "AWSCognitoIdentityProviderService.InitiateAuth",
         }
-        _LOGGER.debug(f"Sending Cognito request: payload={payload}, headers={headers}")
+        _LOGGER.debug("Sending Cognito auth request (flow=%s)", auth_flow)
         try:
             response = await self.api_wrapper(
                 "post",
@@ -115,7 +129,11 @@ class traeger:
                 data=payload,
                 headers=headers,
             )
-            _LOGGER.debug(f"Cognito response: {response}")
+            _LOGGER.debug(
+                "Cognito auth succeeded (flow=%s, expires_in=%s)",
+                auth_flow,
+                (response.get("AuthenticationResult") or {}).get("ExpiresIn"),
+            )
             return response
         except aiohttp.ClientResponseError as e:
             _LOGGER.error(
@@ -129,12 +147,22 @@ class traeger:
     async def refresh_token(self):
         if self.token_remaining() < 60:
             request_time = time.time()
-            response = await self.do_cognito()
-            self.token_expires = response["AuthenticationResult"]["ExpiresIn"] + request_time
-            self.token = response["AuthenticationResult"]["IdToken"]
-            _LOGGER.debug(
-                f"Refreshed token: token={self.token[:10]}..., expires={self.token_expires}"
-            )
+            response = None
+            if self._refresh_token:
+                try:
+                    response = await self.do_cognito(use_refresh_token=True)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Refresh-token auth failed, falling back to password: %s", err)
+                    self._refresh_token = None
+            if response is None:
+                response = await self.do_cognito()
+            result = response["AuthenticationResult"]
+            self.token_expires = result["ExpiresIn"] + request_time
+            self.token = result["IdToken"]
+            # REFRESH_TOKEN_AUTH responses do not include a new refresh token; keep the old one.
+            if result.get("RefreshToken"):
+                self._refresh_token = result["RefreshToken"]
+            _LOGGER.debug("Refreshed auth token, expires at %s", self.token_expires)
 
     async def get_user_data(self):
         await self.refresh_token()
@@ -290,8 +318,11 @@ class traeger:
                 )
                 self.mqtt_url_expires = json_data["expirationSeconds"] + mqtt_request_time
                 self.mqtt_url = json_data["signedUrl"]
+                # The signed URL is a credential; log only its host.
                 _LOGGER.debug(
-                    f"MQTT URL refreshed: {self.mqtt_url}, expires={self.mqtt_url_expires}"
+                    "MQTT URL refreshed for host %s, expires=%s",
+                    urllib.parse.urlparse(self.mqtt_url).hostname,
+                    self.mqtt_url_expires,
                 )
             except Exception as e:
                 _LOGGER.error(f"Failed to refresh MQTT URL: {e}")
@@ -307,9 +338,8 @@ class traeger:
                 mqtt_parts = urllib.parse.urlparse(self.mqtt_url)
                 headers = {"Host": mqtt_parts.netloc}
                 ws_path = f"{mqtt_parts.path}?{mqtt_parts.query}"
-                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                context.check_hostname = False
-                context.verify_mode = ssl.CERT_NONE
+                # Verify the AWS IoT server certificate (HA's shared, pre-built context).
+                context = get_default_context()
                 self.mqtt_client = MQTTClient(
                     hostname=mqtt_parts.hostname,
                     port=443,
@@ -327,10 +357,13 @@ class traeger:
                     await self.mqtt_client.subscribe(f"prod/thing/update/{grill_id}", qos=1)
                     await self.update_state(grill_id)
                 self.message_task = self.hass.async_create_task(self.process_messages())
-        except (TimeoutError, aiohttp.ClientError, MqttError) as e:
-            _LOGGER.error(f"Failed to connect MQTT: {e}")
-            self.mqtt_client = None
-            self._mqtt_connected = False
+        except (TimeoutError, aiohttp.ClientError, MqttError, asyncio.CancelledError):
+            try:
+                if self._mqtt_connected and self.mqtt_client is not None:
+                    await self.mqtt_client.__aexit__(None, None, None)
+            finally:
+                self.mqtt_client = None
+                self._mqtt_connected = False
             raise
 
     def attach_coordinator(self, coordinator) -> None:
@@ -369,13 +402,11 @@ class traeger:
         except MqttError as err:
             _LOGGER.error("MQTT error: %s", err)
             self._mqtt_connected = False
-            self.hass.loop.call_later(30, self.syncmain)
         except asyncio.CancelledError:
             _LOGGER.debug("Message task cancelled")
         except Exception as e:
             _LOGGER.error(f"Error in message loop: {e}")
             self._mqtt_connected = False
-            self.hass.loop.call_later(30, self.syncmain)
         finally:
             if self.mqtt_client is not None:
                 await self.mqtt_client.__aexit__(None, None, None)
@@ -383,33 +414,43 @@ class traeger:
                 self._mqtt_connected = False
 
     def syncmain(self):
-        current_time = time.time()
-        if current_time - self._last_syncmain_time < 30:
-            _LOGGER.debug("Skipping syncmain, too soon since last call")
+        self.task = None
+        if self._stopping or (self._watchdog_task and not self._watchdog_task.done()):
             return
-        self._last_syncmain_time = current_time
         _LOGGER.debug("Call_Later SyncMain CreatingTask for async Main.")
-        self.hass.async_create_task(self.main())
+        self._watchdog_task = self.hass.async_create_task(self.main())
 
     async def main(self):
+        self._watchdog_task = asyncio.current_task()
         _LOGGER.debug(f"Current Main Loop Time: {time.time()}")
         _LOGGER.info(
             "Token time remaining: %s MQTT time remaining: %s",
             self.token_remaining(),
             self.mqtt_url_remaining(),
         )
-        if self.mqtt_url_remaining() < 60 or not self._mqtt_connected:
-            if self.message_task is not None:
-                self.message_task.cancel()
-                try:
-                    await self.message_task
-                except asyncio.CancelledError:
-                    pass
-                self.message_task = None
-            self.mqtt_client = None
-            self._mqtt_connected = False
-            await self.connect_mqtt()
-        self.task = self.hass.loop.call_later(30, self.syncmain)
+        try:
+            if not self._startup_complete:
+                await self.update_grills()
+                for grill in self.grills:
+                    await self.update_state(grill["thingName"])
+            if self.mqtt_url_remaining() < 60 or not self._mqtt_connected:
+                if self.message_task is not None:
+                    self.message_task.cancel()
+                    try:
+                        await self.message_task
+                    except asyncio.CancelledError:
+                        pass
+                    self.message_task = None
+                self.mqtt_client = None
+                self._mqtt_connected = False
+                await self.connect_mqtt()
+            self._startup_complete = True
+        except (TimeoutError, aiohttp.ClientError, MqttError) as err:
+            _LOGGER.warning("Traeger connection failed; retrying in 30 seconds: %s", err)
+        finally:
+            self._watchdog_task = None
+            if not self._stopping:
+                self.task = self.hass.loop.call_later(30, self.syncmain)
 
     def get_state_for_device(self, thingName):
         state = self.grill_status.get(thingName, {})
@@ -455,23 +496,22 @@ class traeger:
         return None
 
     async def start(self):
-        try:
-            # Top-level timeout removed to avoid loop access before scheduling
-            await self.update_grills()
-            for grill in self.grills:
-                grill_id = grill["thingName"]
-                await self.update_state(grill_id)
-            await self.connect_mqtt()
-        except (TimeoutError, aiohttp.ClientError, MqttError) as e:
-            _LOGGER.error(f"Failed to start Traeger: {e}")
-            raise
-        _LOGGER.debug("Traeger setup completed")
-        self.task = self.hass.loop.call_later(30, self.syncmain)
+        if self._stopping:
+            return
+        await self.main()
 
     async def kill(self):
+        self._stopping = True
         if self.task is not None:
             self.task.cancel()
             self.task = None
+        if self._watchdog_task is not None and self._watchdog_task is not asyncio.current_task():
+            self._watchdog_task.cancel()
+            try:
+                await self._watchdog_task
+            except asyncio.CancelledError:
+                pass
+            self._watchdog_task = None
         if self.message_task is not None:
             self.message_task.cancel()
             try:

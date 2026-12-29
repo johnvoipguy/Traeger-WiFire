@@ -5,9 +5,12 @@ import asyncio
 import logging
 from typing import Final
 
+import aiohttp
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
@@ -39,6 +42,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         session,
     )
 
+    # Platforms enumerate grills during setup, so retry setup if discovery fails.
+    try:
+        await asyncio.wait_for(client.update_grills(), timeout=15)
+    except (TimeoutError, aiohttp.ClientError) as err:
+        raise ConfigEntryNotReady("Unable to discover Traeger grills") from err
+
     # Create shared coordinator and attach it to the client
     coordinator = TraegerCoordinator(hass, client, entry)
     if hasattr(client, "attach_coordinator"):
@@ -50,11 +59,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "coordinator": coordinator,
     }
 
-    # Prefetch grills so platforms can add entities/devices immediately
-    try:
-        await asyncio.wait_for(client.update_grills(), timeout=15)
-    except Exception as err:
-        _LOGGER.debug("Prefetch grills failed: %s", err)
     if not client.get_grills():
         _LOGGER.debug("No grills found during setup; entities would be empty")
 
