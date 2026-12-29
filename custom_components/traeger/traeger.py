@@ -47,9 +47,11 @@ class traeger:
         self._mqtt_connected = False
         self._last_callback_time = {}
         self._initial_setup = True
-        self._last_syncmain_time = 0
         self.task = None
         self.message_task = None
+        self._watchdog_task = None
+        self._startup_complete = False
+        self._stopping = False
         self.coordinator = None  # type: Optional[object]
         self._coordinator: Any | None = None
         self._poke_last: dict[str, float] = {}
@@ -352,10 +354,13 @@ class traeger:
                     await self.mqtt_client.subscribe(f"prod/thing/update/{grill_id}", qos=1)
                     await self.update_state(grill_id)
                 self.message_task = self.hass.async_create_task(self.process_messages())
-        except (TimeoutError, aiohttp.ClientError, MqttError) as e:
-            _LOGGER.error(f"Failed to connect MQTT: {e}")
-            self.mqtt_client = None
-            self._mqtt_connected = False
+        except (TimeoutError, aiohttp.ClientError, MqttError, asyncio.CancelledError):
+            try:
+                if self._mqtt_connected and self.mqtt_client is not None:
+                    await self.mqtt_client.__aexit__(None, None, None)
+            finally:
+                self.mqtt_client = None
+                self._mqtt_connected = False
             raise
 
     def attach_coordinator(self, coordinator) -> None:
@@ -394,13 +399,11 @@ class traeger:
         except MqttError as err:
             _LOGGER.error("MQTT error: %s", err)
             self._mqtt_connected = False
-            self.hass.loop.call_later(30, self.syncmain)
         except asyncio.CancelledError:
             _LOGGER.debug("Message task cancelled")
         except Exception as e:
             _LOGGER.error(f"Error in message loop: {e}")
             self._mqtt_connected = False
-            self.hass.loop.call_later(30, self.syncmain)
         finally:
             if self.mqtt_client is not None:
                 await self.mqtt_client.__aexit__(None, None, None)
@@ -408,33 +411,43 @@ class traeger:
                 self._mqtt_connected = False
 
     def syncmain(self):
-        current_time = time.time()
-        if current_time - self._last_syncmain_time < 30:
-            _LOGGER.debug("Skipping syncmain, too soon since last call")
+        self.task = None
+        if self._stopping or (self._watchdog_task and not self._watchdog_task.done()):
             return
-        self._last_syncmain_time = current_time
         _LOGGER.debug("Call_Later SyncMain CreatingTask for async Main.")
-        self.hass.async_create_task(self.main())
+        self._watchdog_task = self.hass.async_create_task(self.main())
 
     async def main(self):
+        self._watchdog_task = asyncio.current_task()
         _LOGGER.debug(f"Current Main Loop Time: {time.time()}")
         _LOGGER.info(
             "Token time remaining: %s MQTT time remaining: %s",
             self.token_remaining(),
             self.mqtt_url_remaining(),
         )
-        if self.mqtt_url_remaining() < 60 or not self._mqtt_connected:
-            if self.message_task is not None:
-                self.message_task.cancel()
-                try:
-                    await self.message_task
-                except asyncio.CancelledError:
-                    pass
-                self.message_task = None
-            self.mqtt_client = None
-            self._mqtt_connected = False
-            await self.connect_mqtt()
-        self.task = self.hass.loop.call_later(30, self.syncmain)
+        try:
+            if not self._startup_complete:
+                await self.update_grills()
+                for grill in self.grills:
+                    await self.update_state(grill["thingName"])
+            if self.mqtt_url_remaining() < 60 or not self._mqtt_connected:
+                if self.message_task is not None:
+                    self.message_task.cancel()
+                    try:
+                        await self.message_task
+                    except asyncio.CancelledError:
+                        pass
+                    self.message_task = None
+                self.mqtt_client = None
+                self._mqtt_connected = False
+                await self.connect_mqtt()
+            self._startup_complete = True
+        except (TimeoutError, aiohttp.ClientError, MqttError) as err:
+            _LOGGER.warning("Traeger connection failed; retrying in 30 seconds: %s", err)
+        finally:
+            self._watchdog_task = None
+            if not self._stopping:
+                self.task = self.hass.loop.call_later(30, self.syncmain)
 
     def get_state_for_device(self, thingName):
         state = self.grill_status.get(thingName, {})
@@ -480,23 +493,22 @@ class traeger:
         return None
 
     async def start(self):
-        try:
-            # Top-level timeout removed to avoid loop access before scheduling
-            await self.update_grills()
-            for grill in self.grills:
-                grill_id = grill["thingName"]
-                await self.update_state(grill_id)
-            await self.connect_mqtt()
-        except (TimeoutError, aiohttp.ClientError, MqttError) as e:
-            _LOGGER.error(f"Failed to start Traeger: {e}")
-            raise
-        _LOGGER.debug("Traeger setup completed")
-        self.task = self.hass.loop.call_later(30, self.syncmain)
+        if self._stopping:
+            return
+        await self.main()
 
     async def kill(self):
+        self._stopping = True
         if self.task is not None:
             self.task.cancel()
             self.task = None
+        if self._watchdog_task is not None and self._watchdog_task is not asyncio.current_task():
+            self._watchdog_task.cancel()
+            try:
+                await self._watchdog_task
+            except asyncio.CancelledError:
+                pass
+            self._watchdog_task = None
         if self.message_task is not None:
             self.message_task.cancel()
             try:
