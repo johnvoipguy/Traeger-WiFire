@@ -71,6 +71,10 @@ def _load_traeger_sensor_class():
     util.slugify = lambda value: str(value).lower().replace(" ", "_")
     sys.modules["homeassistant.util"] = util
 
+    util_dt = types.ModuleType("homeassistant.util.dt")
+    util.dt = util_dt
+    sys.modules["homeassistant.util.dt"] = util_dt
+
     # Stub package and local modules used by relative imports.
     custom_components = types.ModuleType("custom_components")
     custom_components.__path__ = []
