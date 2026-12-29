@@ -15,6 +15,8 @@ from homeassistant.util import slugify
 
 from .const import (
     DOMAIN,
+    GRILL_MAX_TEMP_C,
+    GRILL_MAX_TEMP_F,
     #    GRILL_MODE_IDLE,
     #    GRILL_MODE_SLEEPING,
     #    GRILL_MODE_SHUTDOWN,
@@ -167,10 +169,10 @@ class TraegerGrill(ClimateEntity, TraegerBaseEntity):
         units = self.temperature_unit
         limits = self.grill_limits or {}
         if not limits:
-            return GRILL_MIN_TEMP_C if units == UnitOfTemperature.CELSIUS else GRILL_MIN_TEMP_F
+            return GRILL_MAX_TEMP_C if units == UnitOfTemperature.CELSIUS else GRILL_MAX_TEMP_F
         return limits.get(
             "max_grill_temp",
-            GRILL_MIN_TEMP_C if units == UnitOfTemperature.CELSIUS else GRILL_MIN_TEMP_F,
+            GRILL_MAX_TEMP_C if units == UnitOfTemperature.CELSIUS else GRILL_MAX_TEMP_F,
         )
 
     @property
