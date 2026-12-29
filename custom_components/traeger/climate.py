@@ -14,13 +14,13 @@ from homeassistant.core import HomeAssistant
 
 from .const import (
     DOMAIN,
+    GRILL_MAX_TEMP_C,
+    GRILL_MAX_TEMP_F,
     #    GRILL_MODE_IDLE,
     #    GRILL_MODE_SLEEPING,
     #    GRILL_MODE_SHUTDOWN,
     GRILL_MIN_TEMP_C,
     GRILL_MIN_TEMP_F,
-    GRILL_MAX_TEMP_C,
-    GRILL_MAX_TEMP_F,
     #   GRILL_MODE_COOL_DOWN,
     GRILL_MODE_CUSTOM_COOK,
     GRILL_MODE_IGNITING,
