@@ -8,10 +8,11 @@ from typing import Final
 import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, Platform
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.start import async_at_start
 
 from .const import DOMAIN
 from .coordinator import TraegerCoordinator
@@ -75,13 +76,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def _start(_: object | None = None) -> None:
         """Start cloud/MQTT in background on HA loop."""
         hass.async_create_background_task(
-            client.start(), name="{DOMAIN}_client_start", eager_start=True
+            client.start(), name=f"{DOMAIN}_client_start", eager_start=True
         )
 
-    if hass.is_running:
-        await _start(None)
-    else:
-        entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _start))
+    # Runs now if HA is already running, otherwise once HA starts. The unsubscribe is
+    # safe to call after it has fired, unlike the one from bus.async_listen_once.
+    entry.async_on_unload(async_at_start(hass, _start))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _LOGGER.debug("Forwarded setup for platforms: {PLATFORMS}")
