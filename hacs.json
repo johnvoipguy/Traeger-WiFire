@@ -1,4 +1,6 @@
 {
   "name": "Traeger WiFIRE",
-  "render_readme": true
+  "render_readme": true,
+  "homeassistant": "2025.2.4",
+  "hacs": "2.0.5"
 }
