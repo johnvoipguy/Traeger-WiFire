@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -324,4 +324,4 @@ def test_config_last_connected_and_cook_report_normal_values():
     assert _make_extra_sensor(state, "Current Cook", "cook_id").native_value == "cook-1"
     assert _make_extra_sensor(
         state, "Last Connected", "last_connected"
-    ).native_value == datetime.fromtimestamp(1_700_000_000, tz=timezone.utc)
+    ).native_value == datetime.fromtimestamp(1_700_000_000, tz=UTC)
