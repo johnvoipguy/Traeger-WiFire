@@ -405,7 +405,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         # Extra fields from the grill payload (jobs, config, details, errors, cook)
         entities.extend(
             [
-                TraegerExtraSensor(coordinator, client, grill_id, "Firmware Update Status", "ota_job_status"),
+                TraegerExtraSensor(coordinator, client, grill_id, "Latest Job Status", "latest_job_status"),
                 TraegerExtraSensor(coordinator, client, grill_id, "Config Version", "config_version"),
                 TraegerExtraSensor(coordinator, client, grill_id, "Last Connected", "last_connected"),
                 TraegerExtraSensor(coordinator, client, grill_id, "Active Error", "active_error"),
@@ -823,10 +823,11 @@ def _ts_to_datetime(value: Any) -> datetime | None:
 class TraegerExtraSensor(TraegerBaseEntity, SensorEntity):
     """Payload fields the base sensors do not cover.
 
-    - ota_job_status: latest entry in the top-level ``jobs`` list (Traeger OTA jobs)
+    - latest_job_status: newest entry in the top-level ``jobs`` list. Jobs carry no type
+      field, so firmware jobs can't be told apart from others; see the job_id attribute.
     - config_version: ``settings.config_version`` (Traeger versions config separately from firmware)
     - last_connected: ``details.lastConnectedOn`` (last cloud connection)
-    - active_error: ``status.errors`` (current fault, as reported by the grill)
+    - active_error: ``status.errors`` (current fault; unknown when the field is missing)
     - cook_id: ``status.cook_id`` plus cook timer start/end/complete
     """
 
@@ -841,7 +842,7 @@ class TraegerExtraSensor(TraegerBaseEntity, SensorEntity):
         if key == "last_connected":
             self._attr_device_class = SensorDeviceClass.TIMESTAMP
         icons = {
-            "ota_job_status": "mdi:update",
+            "latest_job_status": "mdi:clipboard-clock-outline",
             "config_version": "mdi:file-cog",
             "last_connected": "mdi:cloud-clock",
             "active_error": "mdi:alert-circle-outline",
@@ -886,11 +887,14 @@ class TraegerExtraSensor(TraegerBaseEntity, SensorEntity):
     def native_value(self):
         state = self.grill_state
         status = state.get("status") or {}
-        if self._key == "ota_job_status":
+        if self._key == "latest_job_status":
+            if not isinstance(state.get("jobs"), list):
+                return None
             job = self._latest_job()
             if job is None:
                 return "none"
-            return str((job.get("currentStatus") or {}).get("status") or "unknown").lower()
+            job_status = (job.get("currentStatus") or {}).get("status")
+            return str(job_status).lower() if job_status else None
         if self._key == "config_version":
             value = (state.get("settings") or {}).get("config_version")
             return str(value) if value not in (None, "") else None
@@ -898,7 +902,9 @@ class TraegerExtraSensor(TraegerBaseEntity, SensorEntity):
             return _ts_to_datetime((state.get("details") or {}).get("lastConnectedOn"))
         if self._key == "active_error":
             errors = status.get("errors")
-            if errors in (None, "", [], {}):
+            if errors is None:
+                return None
+            if errors in ("", [], {}):
                 return "none"
             if isinstance(errors, (list, tuple)):
                 return ", ".join(str(e) for e in errors)
@@ -915,11 +921,13 @@ class TraegerExtraSensor(TraegerBaseEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         state = self.grill_state
         status = state.get("status") or {}
-        if self._key == "ota_job_status":
-            jobs = state.get("jobs") or []
+        if self._key == "latest_job_status":
+            jobs = state.get("jobs")
+            if not isinstance(jobs, list):
+                return {}
             job = self._latest_job()
             if job is None:
-                return {"job_count": len(jobs) if isinstance(jobs, list) else 0}
+                return {"job_count": len(jobs)}
             current = job.get("currentStatus") or {}
             ts = _ts_to_datetime(current.get("timestamp"))
             return {
