@@ -58,7 +58,8 @@ class TraegerGrillMonitor:
             channel = acc.get("uuid") or acc.get("channel")
             if not channel or not isinstance(channel, str):
                 _LOGGER.debug(
-                    "Skipping accessory with missing/invalid channel on grill {self.grill_id}: {acc}"
+                    "Skipping accessory with missing/invalid channel on grill %s",
+                    self.grill_id,
                 )
                 continue
             if channel in self._seen_channels:
@@ -82,14 +83,17 @@ class TraegerGrillMonitor:
         for channel in self._iter_new_channels(state):
             entity = self._make_entity(channel)
             _LOGGER.debug(
-                "Discovered {self.entity_class.__name__} on grill {self.grill_id}: channel={channel}"
+                "Discovered %s on grill %s: channel=%s",
+                self.entity_class.__name__,
+                self.grill_id,
+                channel,
             )
             new_entities.append(entity)
             self._seen_channels.add(channel)
 
         if new_entities:
             _LOGGER.debug(
-                "Monitor for grill {self.grill_id} adding {len(new_entities)} entity(ies)"
+                "Monitor for grill %s adding %s entity(ies)", self.grill_id, len(new_entities)
             )
             self.async_add_entities(new_entities)
 
@@ -102,15 +106,19 @@ class TraegerGrillMonitor:
             added = self._add_new_from_state(state)
             if added:
                 _LOGGER.debug(
-                    "Monitor for grill {self.grill_id} added {added} new entity(ies) from coordinator update"
+                    "Monitor for grill %s added %s new entity(ies) from coordinator update",
+                    self.grill_id,
+                    added,
                 )
         except Exception:  # Best-effort; never raise from callbacks
-            _LOGGER.exception("Monitor update failed for grill {self.grill_id}")
+            _LOGGER.exception("Monitor update failed for grill %s", self.grill_id)
 
     async def async_setup(self) -> None:
         """Discover accessories and add entities. Subscribe for future updates."""
         _LOGGER.debug(
-            "Setting up probe monitor for grill {self.grill_id} using {self.entity_class.__name__}"
+            "Setting up probe monitor for grill %s using %s",
+            self.grill_id,
+            self.entity_class.__name__,
         )
 
         # Initial discovery from latest available state
@@ -121,7 +129,8 @@ class TraegerGrillMonitor:
         if self.coordinator and hasattr(self.coordinator, "async_add_listener"):
             self._unsub = self.coordinator.async_add_listener(self._on_coordinator_update)
             _LOGGER.debug(
-                "Probe monitor subscribed to coordinator updates for grill {self.grill_id}"
+                "Probe monitor subscribed to coordinator updates for grill %s",
+                self.grill_id,
             )
 
     def shutdown(self) -> None:
