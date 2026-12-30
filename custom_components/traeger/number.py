@@ -70,7 +70,7 @@ class TraegerNumber(TraegerBaseEntity, NumberEntity):
     def native_value(self):
         state = self.client.get_state_for_device(self.grill_id)
         if not state or not state.get("status"):
-            _LOGGER.debug("No state data for %s: state=%s", self.entity_id, state)
+            _LOGGER.debug("No status data for %s on grill %s", self.entity_id, self.grill_id)
             return None
         start = state.get("status", {}).get("cook_timer_start", 0)
         end = state.get("status", {}).get("cook_timer_end", 0)

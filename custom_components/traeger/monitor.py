@@ -58,9 +58,8 @@ class TraegerGrillMonitor:
             channel = acc.get("uuid") or acc.get("channel")
             if not channel or not isinstance(channel, str):
                 _LOGGER.debug(
-                    "Skipping accessory with missing/invalid channel on grill %s: %s",
+                    "Skipping accessory with missing/invalid channel on grill %s",
                     self.grill_id,
-                    acc,
                 )
                 continue
             if channel in self._seen_channels:
