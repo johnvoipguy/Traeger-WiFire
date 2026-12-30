@@ -2,11 +2,11 @@
 
 Home Assistant Traeger WiFire Integration
 
-![Latest release](https://img.shields.io/github/v/release/johnvoipguy/hacs-Traeger-WiFire)
+![Latest release](https://img.shields.io/github/v/release/johnvoipguy/Traeger-WiFire)
 [![license-shield]](LICENSE)
 [![hacs][hacsbadge]][hacs]
 [![Quality scale: bronze](https://img.shields.io/badge/quality%20scale-bronze-%23CD7F32)](./custom_components/traeger/quality_scale.yaml)
-[![Lint](https://github.com/johnvoipguy/hacs-Traeger-WiFire/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/johnvoipguy/hacs-Traeger-WiFire/actions/workflows/lint.yml)
+[![Lint](https://github.com/johnvoipguy/Traeger-WiFire/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/johnvoipguy/Traeger-WiFire/actions/workflows/lint.yml)
 
 _Component to integrate with [Traeger WiFire Grills][traeger]._
 
@@ -95,7 +95,7 @@ State | Description
 [traeger]: https://www.traegergrills.com/
 [hacs]: https://github.com/custom-components/hacs
 [hacsbadge]: https://img.shields.io/badge/HACS-Custom-orange
-[releases-shield]: https://img.shields.io/github/v/release/johnvoipguy/hacs-traeger-wifire
-[releases]: https://github.com/johnvoipguy/hacs-Traeger-WiFire/releases
-[license-shield]: https://img.shields.io/github/license/johnvoipguy/hacs-traeger-wifire
-[LICENSE]: https://github.com/johnvoipguy/hacs-Traeger-WiFire/blob/main/LICENSE
+[releases-shield]: https://img.shields.io/github/v/release/johnvoipguy/Traeger-WiFire
+[releases]: https://github.com/johnvoipguy/Traeger-WiFire/releases
+[license-shield]: https://img.shields.io/github/license/johnvoipguy/Traeger-WiFire
+[LICENSE]: https://github.com/johnvoipguy/Traeger-WiFire/blob/main/LICENSE
