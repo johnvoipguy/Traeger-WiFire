@@ -195,3 +195,83 @@ def test_start_queued_before_unload_does_not_restart_client(modules):
         hass.loop.call_later.assert_not_called()
 
     asyncio.run(run())
+
+
+def _client_with_signed_urls(modules, monkeypatch, connect_results):
+    """Client whose API hands out numbered, long-lived signed URLs; records the URLs used."""
+
+    class Timeout:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    used = []
+    results = iter(connect_results)
+
+    class MQTT:
+        def __init__(self, **kwargs):
+            used.append(kwargs["websocket_path"])
+
+        async def __aenter__(self):
+            if (error := next(results)) is not None:
+                raise error
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def subscribe(self, *args, **kwargs):
+            return None
+
+        @property
+        def messages(self):
+            async def dropped():
+                raise modules.MqttError("Disconnected during message iteration")
+                yield
+
+            return dropped()
+
+    monkeypatch.setattr(modules.client.async_timeout, "timeout", lambda _: Timeout(), raising=False)
+    monkeypatch.setattr(modules.client, "MQTTClient", MQTT)
+    hass = types.SimpleNamespace(loop=Mock(), async_create_task=asyncio.ensure_future)
+    client = modules.client.traeger("u", "p", hass, None)
+    client._startup_complete = True
+    client.refresh_token = AsyncMock()
+    urls = iter(range(1, 10))
+
+    async def api(*args, **kwargs):
+        return {
+            "expirationSeconds": 3600,
+            "signedUrl": f"wss://example.test/mqtt?signature={next(urls)}",
+        }
+
+    client.api_wrapper = api
+    return client, used
+
+
+def test_failed_connect_requests_new_signed_url(modules, monkeypatch):
+    async def run():
+        client, used = _client_with_signed_urls(
+            modules, monkeypatch, [modules.MqttError("connection not upgraded"), None]
+        )
+        await client.main()
+        await client.main()
+        assert used == ["/mqtt?signature=1", "/mqtt?signature=2"]
+        await client.message_task
+
+    asyncio.run(run())
+
+
+def test_dropped_connection_requests_new_signed_url(modules, monkeypatch):
+    async def run():
+        client, used = _client_with_signed_urls(modules, monkeypatch, [None, None])
+        await client.main()
+        await client.message_task
+        assert not client._mqtt_connected
+        await client.main()
+        assert used == ["/mqtt?signature=1", "/mqtt?signature=2"]
+        await client.message_task
+
+    asyncio.run(run())
