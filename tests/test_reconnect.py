@@ -79,7 +79,7 @@ def modules(monkeypatch):
     module("async_timeout")
     module("homeassistant")
     module("homeassistant.const", UnitOfTemperature=object, EVENT_HOMEASSISTANT_STARTED="started",
-           Platform=types.SimpleNamespace(CLIMATE=1, NUMBER=2, SELECT=3, SENSOR=4, SWITCH=5))
+           Platform=types.SimpleNamespace(BUTTON=0, CLIMATE=1, NUMBER=2, SELECT=3, SENSOR=4, SWITCH=5))
     module("homeassistant.core", HomeAssistant=object)
     module("homeassistant.config_entries", ConfigEntry=object)
     module("homeassistant.exceptions", ConfigEntryNotReady=ConfigEntryNotReady)
