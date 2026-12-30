@@ -303,6 +303,14 @@ class traeger:
     def mqtt_url_remaining(self):
         return self.mqtt_url_expires - time.time()
 
+    def _discard_mqtt_url(self):
+        """Force a new signed URL on the next connect.
+
+        The server rejects a reconnect that reuses the previous signed URL, even
+        when its advertised expiry is still in the future.
+        """
+        self.mqtt_url_expires = time.time()
+
     async def refresh_mqtt_url(self):
         await self.refresh_token()
         if self.mqtt_url_remaining() < 60:
@@ -361,6 +369,7 @@ class traeger:
             finally:
                 self.mqtt_client = None
                 self._mqtt_connected = False
+                self._discard_mqtt_url()
             raise
 
     def attach_coordinator(self, coordinator) -> None:
@@ -399,11 +408,13 @@ class traeger:
         except MqttError as err:
             _LOGGER.error("MQTT error: %s", err)
             self._mqtt_connected = False
+            self._discard_mqtt_url()
         except asyncio.CancelledError:
             _LOGGER.debug("Message task cancelled")
         except Exception as e:
             _LOGGER.error(f"Error in message loop: {e}")
             self._mqtt_connected = False
+            self._discard_mqtt_url()
         finally:
             if self.mqtt_client is not None:
                 await self.mqtt_client.__aexit__(None, None, None)
