@@ -12,6 +12,50 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent / "custom_components" / "traeger"
 
 
+class FakeBus:
+    """One-shot event bus that, like HA, objects to removing a listener that already fired."""
+
+    def __init__(self):
+        self.listeners = []
+        self.errors = []
+
+    def async_listen_once(self, event, callback):
+        self.listeners.append(callback)
+
+        def remove():
+            if callback in self.listeners:
+                self.listeners.remove(callback)
+            else:
+                self.errors.append("Unable to remove unknown job listener")
+
+        return remove
+
+    async def fire(self):
+        while self.listeners:
+            await self.listeners.pop(0)(None)
+
+
+def _async_at_start(hass, callback):
+    """Mirror homeassistant.helpers.start.async_at_start."""
+    if hass.is_running:
+        hass.async_create_task(callback(hass))
+        return lambda: None
+    unsub = None
+
+    async def fired(_event):
+        nonlocal unsub
+        unsub = None
+        await callback(hass)
+
+    unsub = hass.bus.async_listen_once("start", fired)
+
+    def cancel():
+        if unsub:
+            unsub()
+
+    return cancel
+
+
 @pytest.fixture
 def modules(monkeypatch):
     """Load the integration with lightweight Home Assistant stubs."""
@@ -42,6 +86,7 @@ def modules(monkeypatch):
     module("homeassistant.helpers")
     module("homeassistant.helpers.event", async_track_time_interval=Mock())
     module("homeassistant.helpers.aiohttp_client", async_get_clientsession=Mock())
+    module("homeassistant.helpers.start", async_at_start=_async_at_start)
     module("homeassistant.util")
     module("homeassistant.util.ssl", get_default_context=Mock())
     module("custom_components").__path__ = []
@@ -273,5 +318,95 @@ def test_dropped_connection_requests_new_signed_url(modules, monkeypatch):
         await client.main()
         assert used == ["/mqtt?signature=1", "/mqtt?signature=2"]
         await client.message_task
+
+    asyncio.run(run())
+
+
+def _entry_setup(modules, *, is_running):
+    """Return hass, entry, client and task names for a config entry with one grill."""
+    client = Mock()
+    client.update_grills = AsyncMock()
+    client.get_grills = Mock(return_value=[{"thingName": "grill"}])
+    client.start = AsyncMock()
+    client.kill = AsyncMock()
+    modules.integration.TraegerClient = Mock(return_value=client)
+    modules.integration.TraegerCoordinator = Mock(
+        return_value=types.SimpleNamespace(async_config_entry_first_refresh=AsyncMock())
+    )
+    task_names = []
+
+    def create_background_task(coro, name, eager_start=False):
+        task_names.append(name)
+        return asyncio.ensure_future(coro)
+
+    hass = types.SimpleNamespace(
+        data={}, bus=FakeBus(), is_running=is_running,
+        async_create_task=asyncio.ensure_future,
+        async_create_background_task=create_background_task,
+        config_entries=types.SimpleNamespace(
+            async_forward_entry_setups=AsyncMock(),
+            async_unload_platforms=AsyncMock(return_value=True),
+        ),
+    )
+    on_unload = []
+    entry = types.SimpleNamespace(
+        data={"username": "u", "password": "p"}, entry_id="test",
+        async_on_unload=on_unload.append,
+    )
+
+    async def unload():
+        assert await modules.integration.async_unload_entry(hass, entry)
+        for callback in on_unload:
+            callback()
+
+    return hass, entry, client, task_names, unload
+
+
+async def _settle():
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+
+def test_setup_starts_client_immediately_when_running(modules):
+    async def run():
+        hass, entry, client, task_names, unload = _entry_setup(modules, is_running=True)
+        assert await modules.integration.async_setup_entry(hass, entry)
+        await _settle()
+        client.start.assert_awaited_once()
+        assert task_names == ["traeger_client_start"]
+        assert not hass.bus.listeners
+        await unload()
+        assert not hass.bus.errors
+
+    asyncio.run(run())
+
+
+def test_unload_after_startup_does_not_remove_fired_listener(modules):
+    async def run():
+        hass, entry, client, _, unload = _entry_setup(modules, is_running=False)
+        assert await modules.integration.async_setup_entry(hass, entry)
+        await _settle()
+        client.start.assert_not_awaited()
+        await hass.bus.fire()
+        await _settle()
+        client.start.assert_awaited_once()
+        await unload()
+        assert hass.bus.errors == []
+        client.kill.assert_awaited_once()
+        assert not hass.data["traeger"]
+
+    asyncio.run(run())
+
+
+def test_unload_before_startup_cancels_client_start(modules):
+    async def run():
+        hass, entry, client, _, unload = _entry_setup(modules, is_running=False)
+        assert await modules.integration.async_setup_entry(hass, entry)
+        await unload()
+        assert not hass.bus.listeners
+        await hass.bus.fire()
+        await _settle()
+        client.start.assert_not_awaited()
+        assert hass.bus.errors == []
 
     asyncio.run(run())
