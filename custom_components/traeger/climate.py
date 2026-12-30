@@ -11,9 +11,12 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.util import slugify
 
 from .const import (
     DOMAIN,
+    GRILL_MAX_TEMP_C,
+    GRILL_MAX_TEMP_F,
     #    GRILL_MODE_IDLE,
     #    GRILL_MODE_SLEEPING,
     #    GRILL_MODE_SHUTDOWN,
@@ -89,10 +92,10 @@ class TraegerGrill(ClimateEntity, TraegerBaseEntity):
 
     def __init__(self, client, grill_id: str, *, coordinator=None) -> None:
         super().__init__(client, grill_id, name="Grill Climate", coordinator=coordinator)
-        self._attr_unique_id = "{grill_id}_climate"
-        self.entity_id = "climate.{slugify(grill_id)}_climate"
+        self._attr_unique_id = f"{grill_id}_climate"
+        self.entity_id = f"climate.{slugify(grill_id)}_climate"
         self._attr_entity_registry_visible_default = True
-        _LOGGER.debug("Initialized climate {self.entity_id} for grill {grill_id}")
+        _LOGGER.debug("Initialized climate %s for grill %s", self.entity_id, grill_id)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -117,7 +120,7 @@ class TraegerGrill(ClimateEntity, TraegerBaseEntity):
         return "mdi:grill"
 
     @property
-    def temperature_unit(self):
+    def native_temperature_unit(self):
         return self.grill_units or UnitOfTemperature.FAHRENHEIT
 
     @property
@@ -139,20 +142,20 @@ class TraegerGrill(ClimateEntity, TraegerBaseEntity):
         return [HVACMode.HEAT, HVACMode.OFF]
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         state = self.grill_state or {}
         status = state.get("status", {})
         return status.get("grill")
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         state = self.grill_state or {}
         status = state.get("status", {})
         return status.get("set")
 
     @property
     def min_temp(self):
-        units = self.temperature_unit
+        units = self.native_temperature_unit
         limits = self.grill_limits or {}
         if not limits:
             return GRILL_MIN_TEMP_C if units == UnitOfTemperature.CELSIUS else GRILL_MIN_TEMP_F
@@ -163,13 +166,13 @@ class TraegerGrill(ClimateEntity, TraegerBaseEntity):
 
     @property
     def max_temp(self):
-        units = self.temperature_unit
+        units = self.native_temperature_unit
         limits = self.grill_limits or {}
         if not limits:
-            return GRILL_MIN_TEMP_C if units == UnitOfTemperature.CELSIUS else GRILL_MIN_TEMP_F
+            return GRILL_MAX_TEMP_C if units == UnitOfTemperature.CELSIUS else GRILL_MAX_TEMP_F
         return limits.get(
             "max_grill_temp",
-            GRILL_MIN_TEMP_C if units == UnitOfTemperature.CELSIUS else GRILL_MIN_TEMP_F,
+            GRILL_MAX_TEMP_C if units == UnitOfTemperature.CELSIUS else GRILL_MAX_TEMP_F,
         )
 
     @property
@@ -183,7 +186,7 @@ class TraegerGrill(ClimateEntity, TraegerBaseEntity):
         else:
             await self.client.shutdown_grill(self.grill_id)
         if hasattr(self.client, "trigger_mqtt_refresh"):
-            _LOGGER.debug("Requesting MQTT poke after hvac_mode change for {self.entity_id}")
+            _LOGGER.debug("Requesting MQTT poke after hvac_mode change for %s", self.entity_id)
             await self.client.trigger_mqtt_refresh(self.grill_id)
         self.async_schedule_update_ha_state()
 
@@ -192,7 +195,7 @@ class TraegerGrill(ClimateEntity, TraegerBaseEntity):
         if temperature is not None:
             await self.client.set_temperature(self.grill_id, int(temperature))
             if hasattr(self.client, "trigger_mqtt_refresh"):
-                _LOGGER.debug("Requesting MQTT poke after target temp change for {self.entity_id}")
+                _LOGGER.debug("Requesting MQTT poke after target temp change for %s", self.entity_id)
                 await self.client.trigger_mqtt_refresh(self.grill_id)
             self.async_schedule_update_ha_state()
 
@@ -205,13 +208,13 @@ class TraegerGrillProbe(ClimateEntity, TraegerBaseEntity):
     """Climate entity for a grill probe."""
 
     def __init__(self, client, grill_id: str, channel: str, *, coordinator=None) -> None:
-        super().__init__(client, grill_id, name="Probe {channel}", coordinator=coordinator)
+        super().__init__(client, grill_id, name=f"Probe {channel}", coordinator=coordinator)
         self._channel = channel
         self.accessory_id = channel
-        self._attr_unique_id = "{grill_id}_probe_{channel}"
-        self.entity_id = "climate.{slugify(grill_id)}_probe_{slugify(channel)}"
+        self._attr_unique_id = f"{grill_id}_probe_{channel}"
+        self.entity_id = f"climate.{slugify(grill_id)}_probe_{slugify(channel)}"
         self._attr_entity_registry_visible_default = True
-        _LOGGER.debug("Initialized probe {self.entity_id} for grill {grill_id}")
+        _LOGGER.debug("Initialized probe %s for grill %s", self.entity_id, grill_id)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -240,7 +243,7 @@ class TraegerGrillProbe(ClimateEntity, TraegerBaseEntity):
         return "mdi:thermometer"
 
     @property
-    def temperature_unit(self):
+    def native_temperature_unit(self):
         return self.grill_units or UnitOfTemperature.FAHRENHEIT
 
     @property
@@ -257,9 +260,9 @@ class TraegerGrillProbe(ClimateEntity, TraegerBaseEntity):
     def preset_mode(self):
         if not self.grill_state or not self.available:
             return None
-        probe_temp = self.target_temperature
+        probe_temp = self.native_target_temperature
         for preset, temps in PROBE_PRESET_MODES.items():
-            if temps[self.temperature_unit] == probe_temp:
+            if temps[self.native_temperature_unit] == probe_temp:
                 return preset
         return None
 
@@ -268,7 +271,7 @@ class TraegerGrillProbe(ClimateEntity, TraegerBaseEntity):
         return list(PROBE_PRESET_MODES.keys())
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         state = self.grill_state or {}
         status = state.get("status") or {}
         for acc in status.get("acc", []):
@@ -277,7 +280,7 @@ class TraegerGrillProbe(ClimateEntity, TraegerBaseEntity):
         return None
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         state = self.grill_state or {}
         status = state.get("status") or {}
         for acc in status.get("acc", []):
@@ -291,7 +294,7 @@ class TraegerGrillProbe(ClimateEntity, TraegerBaseEntity):
 
     @property
     def max_temp(self):
-        return 100 if self.temperature_unit == UnitOfTemperature.CELSIUS else 212
+        return 100 if self.native_temperature_unit == UnitOfTemperature.CELSIUS else 212
 
     async def async_set_temperature(self, **kwargs):
         temperature = kwargs.get("temperature")
@@ -302,11 +305,21 @@ class TraegerGrillProbe(ClimateEntity, TraegerBaseEntity):
     async def async_set_preset_mode(self, preset_mode):
         if preset_mode in PROBE_PRESET_MODES:
             await self.client.set_probe_temperature(
-                self.grill_id, PROBE_PRESET_MODES[preset_mode][self.temperature_unit]
+                self.grill_id, PROBE_PRESET_MODES[preset_mode][self.native_temperature_unit]
             )
             self.async_schedule_update_ha_state()
 
     @property
     def supported_features(self):
         return ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
-        
+
+
+
+# Home Assistant 2026.12 moved climate temperatures to native_* members and
+# deprecates the old names (removed in 2027.11). Older cores only read the old
+# names, so alias them there; newer cores get the native ones only.
+if not hasattr(ClimateEntity, "native_current_temperature"):
+    for _cls in (TraegerGrill, TraegerGrillProbe):
+        _cls.temperature_unit = _cls.native_temperature_unit
+        _cls.current_temperature = _cls.native_current_temperature
+        _cls.target_temperature = _cls.native_target_temperature
