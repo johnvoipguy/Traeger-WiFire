@@ -312,7 +312,7 @@ class TraegerGrillProbe(ClimateEntity, TraegerBaseEntity):
     @property
     def supported_features(self):
         return ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
-        
+
 
 
 # Home Assistant 2026.12 moved climate temperatures to native_* members and
